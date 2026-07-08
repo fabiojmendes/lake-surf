@@ -1,0 +1,22 @@
+# Daemon configuration
+daemon = true
+interval_seconds = 600 # Default 10 minutes
+
+# State tracking file to prevent duplicates
+state_file = ".state.json"
+
+# NOAA buoy stations to monitor (station_id = "display_name")
+[stations]
+"45132" = "Port Stanley"
+"45142" = "Port Colborne"
+"45159" = "Ajax"
+"45139" = "Grimsby"
+
+[influxdb]
+api_version = "1.x"
+url = "http://localhost:8086"
+database = "lakesurf"
+measurement = "buoy"
+
+# Set to true to print Line Protocol to stdout instead of sending to InfluxDB
+stdout_only = true
