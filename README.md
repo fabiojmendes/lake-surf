@@ -111,6 +111,38 @@ uv run parse_buoy.py --daemon --interval 300
 
 To stop the daemon, send a `Ctrl+C` interrupt signal.
 
+### Docker Mode
+
+You can build and run this application inside a Docker container targeting Python 3.14.
+
+#### 1. Build the Docker Image
+To build the image:
+```bash
+docker build -t lakesurf-buoy-parser .
+```
+
+#### 2. Run the Container
+To run the container as a daemon (using the default `config.toml` copied during the build):
+```bash
+docker run -d --name lakesurf-daemon lakesurf-buoy-parser
+```
+
+#### 3. Custom Configuration and Persistent State
+If you want to use a custom `config.toml` from your host system or ensure that the deduplication state file (`.state.json`) is persistent across container restarts, mount them as volumes:
+```bash
+docker run -d \
+  --name lakesurf-daemon \
+  -v $(pwd)/config.toml:/app/config.toml \
+  -v $(pwd)/.state.json:/app/.state.json \
+  lakesurf-buoy-parser
+```
+
+#### 4. Run One-off Commands
+You can also pass arguments directly to the container to show help or run one-off commands:
+```bash
+docker run --rm lakesurf-buoy-parser --help
+```
+
 ---
 
 ## Scheduling Execution (Cron Job Alternative)
