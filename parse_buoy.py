@@ -16,7 +16,6 @@ import os
 import sys
 import time
 import tomllib
-from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
@@ -41,7 +40,7 @@ FIELD_MAP = {
     "WTMP": "water_temp",            # degC
 }
 
-def load_config(config_path: str) -> Dict[str, Any]:
+def load_config(config_path: str) -> dict[str, object]:
     """Loads configuration from TOML file."""
     if not os.path.exists(config_path):
         logging.error(f"Configuration file not found: {config_path}")
@@ -54,21 +53,27 @@ def load_config(config_path: str) -> Dict[str, Any]:
         logging.error(f"Failed to parse TOML configuration: {e}")
         sys.exit(1)
 
-def load_state(state_file_path: str) -> Dict[str, int]:
+def load_state(state_file_path: str) -> dict[str, int]:
     """Loads the last processed timestamps for each buoy station."""
     if not os.path.exists(state_file_path):
         logging.info(f"No state file found at '{state_file_path}'. Starting fresh.")
         return {}
     try:
         with open(state_file_path, "r") as f:
-            state = json.load(f)
-            # Ensure values are integers (timestamp in nanoseconds)
-            return {k: int(v) for k, v in state.items()}
+            state_data_raw = json.load(f)  # type: ignore
+            if not isinstance(state_data_raw, dict):
+                return {}
+            state_dict: dict[str, object] = {str(k): v for k, v in state_data_raw.items()}  # type: ignore
+            result: dict[str, int] = {}
+            for k, v in state_dict.items():
+                if isinstance(v, (int, float, str)):
+                    result[k] = int(v)
+            return result
     except Exception as e:
         logging.warning(f"Failed to load state file '{state_file_path}': {e}. Starting fresh.")
         return {}
 
-def save_state(state_file_path: str, state: Dict[str, int]) -> None:
+def save_state(state_file_path: str, state: dict[str, int]) -> None:
     """Saves the last processed timestamps atomically to prevent corruption."""
     try:
         temp_path = state_file_path + ".tmp"
@@ -78,14 +83,14 @@ def save_state(state_file_path: str, state: Dict[str, int]) -> None:
     except Exception as e:
         logging.error(f"Failed to write state file '{state_file_path}': {e}")
 
-def fetch_buoy_data(station_id: str) -> Optional[str]:
+def fetch_buoy_data(station_id: str) -> str | None:
     """Fetches real-time buoy data from NOAA NDBC."""
     url = f"https://www.ndbc.noaa.gov/data/realtime2/{station_id}.txt"
     logging.info(f"Fetching data for station {station_id} from {url}")
     
     try:
         response = httpx.get(url, timeout=15.0)
-        response.raise_for_status()
+        _ = response.raise_for_status()
         return response.text
     except httpx.HTTPStatusError as e:
         logging.error(f"HTTP error fetching station {station_id}: {e.response.status_code}")
@@ -100,8 +105,8 @@ def degrees_to_compass(deg: float) -> str:
     return directions[idx]
 
 def parse_buoy_data(
-    station_id: str, data_text: str, measurement: str, min_timestamp_ns: int, display_name: Optional[str] = None
-) -> Tuple[List[str], Optional[int]]:
+    station_id: str, data_text: str, measurement: str, min_timestamp_ns: int, display_name: str | None = None
+) -> tuple[list[str], int | None]:
     """
     Parses raw NOAA buoy file and returns:
     - list of InfluxDB Line Protocol strings
@@ -117,7 +122,7 @@ def parse_buoy_data(
     headers = [h.strip() for h in header_line.lstrip("#").split()]
     
     # Resolve indices for timestamps
-    def get_col_index(possible_names: List[str]) -> Optional[int]:
+    def get_col_index(possible_names: list[str]) -> int | None:
         for name in possible_names:
             if name in headers:
                 return headers.index(name)
@@ -129,17 +134,17 @@ def parse_buoy_data(
     hour_idx = get_col_index(["hh", "hr"])
     minute_idx = get_col_index(["mm", "mn"])
     
-    if None in (year_idx, month_idx, day_idx, hour_idx):
+    if year_idx is None or month_idx is None or day_idx is None or hour_idx is None:
         logging.error(f"Failed to locate time columns in NOAA header for station {station_id}.")
         return [], None
     
     # Map field columns to their indices
-    field_indices = {}
+    field_indices: dict[str, int] = {}
     for col_name, field_name in FIELD_MAP.items():
         if col_name in headers:
             field_indices[field_name] = headers.index(col_name)
     
-    protocol_lines = []
+    protocol_lines: list[str] = []
     max_timestamp_ns = None
     
     # Skip header and unit description lines
@@ -177,7 +182,7 @@ def parse_buoy_data(
             continue
         
         # Extract fields
-        fields = {}
+        fields: dict[str, float | str] = {}
         for field_name, idx in field_indices.items():
             if idx >= len(parts):
                 continue
@@ -194,13 +199,21 @@ def parse_buoy_data(
         
         # Perform conversions to standard surf metrics
         if "wave_height" in fields:
-            fields["wave_height_ft"] = round(fields["wave_height"] * 3.28084, 2)
+            wave_height = fields["wave_height"]
+            if isinstance(wave_height, (int, float)):
+                fields["wave_height_ft"] = round(wave_height * 3.28084, 2)
         if "wind_speed" in fields:
-            fields["wind_speed_kts"] = round(fields["wind_speed"] * 1.94384, 2)
+            wind_speed = fields["wind_speed"]
+            if isinstance(wind_speed, (int, float)):
+                fields["wind_speed_kts"] = round(wind_speed * 1.94384, 2)
         if "wind_gust" in fields:
-            fields["wind_gust_kts"] = round(fields["wind_gust"] * 1.94384, 2)
+            wind_gust = fields["wind_gust"]
+            if isinstance(wind_gust, (int, float)):
+                fields["wind_gust_kts"] = round(wind_gust * 1.94384, 2)
         if "wind_direction" in fields:
-            fields["wind_direction_compass"] = degrees_to_compass(fields["wind_direction"])
+            wind_direction = fields["wind_direction"]
+            if isinstance(wind_direction, (int, float)):
+                fields["wind_direction_compass"] = degrees_to_compass(wind_direction)
         
         if not fields:
             # No valid metrics in this row
@@ -221,7 +234,7 @@ def parse_buoy_data(
         tag_str = ",".join(tag_parts)
         
         # Construct InfluxDB line protocol with string formatting rules
-        field_parts = []
+        field_parts: list[str] = []
         for k, v in fields.items():
             if isinstance(v, str):
                 field_parts.append(f'{k}="{v}"')
@@ -235,18 +248,18 @@ def parse_buoy_data(
     protocol_lines.reverse()
     return protocol_lines, max_timestamp_ns
 
-def write_to_influx(influx_config: Dict[str, Any], lines: List[str]) -> None:
+def write_to_influx(influx_config: dict[str, object], lines: list[str]) -> None:
     """Sends the formatted lines to InfluxDB (supports both v1 and v2 APIs)."""
-    api_version = influx_config.get("api_version", "2.x")
-    url = influx_config.get("url", "http://localhost:8086").rstrip("/")
+    api_version = str(influx_config.get("api_version", "2.x"))
+    url = str(influx_config.get("url", "http://localhost:8086")).rstrip("/")
     
-    headers = {}
-    params = {"precision": "ns"}
+    headers: dict[str, str] = {}
+    params: dict[str, str] = {"precision": "ns"}
     
     if api_version == "1.x":
         write_url = f"{url}/write"
         db = influx_config.get("database") or influx_config.get("db")
-        if not db:
+        if not isinstance(db, str):
             logging.error("InfluxDB 1.x requires 'database' or 'db' to be configured.")
             sys.exit(1)
         params["db"] = db
@@ -254,7 +267,7 @@ def write_to_influx(influx_config: Dict[str, Any], lines: List[str]) -> None:
         # Authentication (optional)
         username = influx_config.get("username")
         password = influx_config.get("password")
-        if username and password:
+        if isinstance(username, str) and isinstance(password, str):
             params["u"] = username
             params["p"] = password
             
@@ -264,7 +277,7 @@ def write_to_influx(influx_config: Dict[str, Any], lines: List[str]) -> None:
         org = influx_config.get("org")
         bucket = influx_config.get("bucket")
         
-        if not all([token, org, bucket]):
+        if not isinstance(token, str) or not isinstance(org, str) or not isinstance(bucket, str):
             logging.error("InfluxDB 2.x requires 'token', 'org', and 'bucket' to be configured.")
             sys.exit(1)
             
@@ -277,9 +290,10 @@ def write_to_influx(influx_config: Dict[str, Any], lines: List[str]) -> None:
     
     try:
         response = httpx.post(write_url, params=params, headers=headers, content=body, timeout=15.0)
-        response.raise_for_status()
+        _ = response.raise_for_status()
         dest = influx_config.get("bucket") or influx_config.get("database") or influx_config.get("db")
-        logging.info(f"Successfully wrote {len(lines)} points to InfluxDB ({api_version}) target '{dest}'.")
+        dest_str = str(dest) if dest is not None else "unknown"
+        logging.info(f"Successfully wrote {len(lines)} points to InfluxDB ({api_version}) target '{dest_str}'.")
     except httpx.HTTPStatusError as e:
         logging.error(f"HTTP error writing to InfluxDB: {e.response.status_code} - {e.response.text}")
         sys.exit(1)
@@ -287,28 +301,39 @@ def write_to_influx(influx_config: Dict[str, Any], lines: List[str]) -> None:
         logging.error(f"Connection failure posting data to InfluxDB: {e}")
         sys.exit(1)
 
-def run_once(config: Dict[str, Any], state: Dict[str, int], state_file_path: Optional[str]) -> bool:
+def run_once(config: dict[str, object], state: dict[str, int], state_file_path: str | None) -> bool:
     """Executes a single check, formats new measurements, outputs/writes them, and updates state."""
     stations_config = config.get("stations", [])
+    stations_dict: dict[str, str | None] = {}
+    
     if isinstance(stations_config, dict):
-        stations_dict = stations_config
+        stations_config_dict: dict[str, object] = {str(k): v for k, v in stations_config.items()}  # type: ignore
+        for k, v in stations_config_dict.items():
+            if v is None or isinstance(v, str):
+                stations_dict[k] = v
     elif isinstance(stations_config, list):
-        stations_dict = {s: None for s in stations_config}
+        stations_config_list: list[object] = [item for item in stations_config]  # type: ignore
+        for s in stations_config_list:
+            if isinstance(s, str):
+                stations_dict[s] = None
     else:
         logging.error("Invalid 'stations' format in TOML configuration (must be a list or table).")
         sys.exit(1)
         
-    influx_config = config.get("influxdb", {})
-    stdout_only = config.get("stdout_only", False) or influx_config.get("stdout_only", False)
-    measurement = influx_config.get("measurement", "buoy")
+    influx_config_raw = config.get("influxdb", {})
+    influx_config: dict[str, object] = {}
+    if isinstance(influx_config_raw, dict):
+        influx_config_dict: dict[str, object] = {str(k): v for k, v in influx_config_raw.items()}  # type: ignore
+        for k, v in influx_config_dict.items():
+            influx_config[k] = v
+        
+    stdout_only = bool(config.get("stdout_only", False)) or bool(influx_config.get("stdout_only", False))
+    measurement = str(influx_config.get("measurement", "buoy"))
     
-    all_lines = []
+    all_lines: list[str] = []
     new_state = state.copy()
     
     for station_id, display_name in stations_dict.items():
-        # Skip invalid config items that aren't actual station display names
-        if display_name is not None and not isinstance(display_name, str):
-            continue
         data_text = fetch_buoy_data(station_id)
         if not data_text:
             continue
@@ -324,7 +349,7 @@ def run_once(config: Dict[str, Any], state: Dict[str, int], state_file_path: Opt
         
         if lines:
             all_lines.extend(lines)
-            if max_ts:
+            if max_ts is not None:
                 new_state[station_id] = max(new_state.get(station_id, 0), max_ts)
             logging.info(f"Parsed {len(lines)} new lines for station {station_id}")
             
@@ -337,17 +362,17 @@ def run_once(config: Dict[str, Any], state: Dict[str, int], state_file_path: Opt
         logging.info("Writing Line Protocol to stdout:")
         print("\n".join(all_lines))
     else:
-        api_version = influx_config.get("api_version", "2.x")
+        api_version = str(influx_config.get("api_version", "2.x"))
         if api_version == "1.x":
             db = influx_config.get("database") or influx_config.get("db")
-            if not db:
+            if not isinstance(db, str):
                 logging.warning("InfluxDB 1.x config missing required 'database' or 'db'. Defaulting to stdout.")
                 print("\n".join(all_lines))
             else:
                 write_to_influx(influx_config, all_lines)
         else:
             required_keys = ["url", "token", "org", "bucket"]
-            missing_keys = [k for k in required_keys if not influx_config.get(k)]
+            missing_keys = [k for k in required_keys if not isinstance(influx_config.get(k), str)]
             
             if missing_keys:
                 logging.warning(
@@ -368,32 +393,40 @@ def run_once(config: Dict[str, Any], state: Dict[str, int], state_file_path: Opt
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="NOAA Buoy to InfluxDB Line Protocol Daemon")
-    parser.add_argument(
+    _ = parser.add_argument(
         "--config", "-c", default="config.toml", help="Path to TOML configuration file (default: config.toml)"
     )
-    parser.add_argument(
+    _ = parser.add_argument(
         "--daemon", "-d", action="store_true", default=None, help="Run as a daemon loop (overrides TOML config)"
     )
-    parser.add_argument(
+    _ = parser.add_argument(
         "--interval", "-i", type=int, default=None, help="Daemon poll interval in seconds (overrides TOML config)"
     )
     args = parser.parse_args()
     
     # Load settings
-    config = load_config(args.config)
+    args_dict: dict[str, object] = vars(args)  # type: ignore
+    config_val = args_dict.get("config")
+    config_path = str(config_val) if isinstance(config_val, str) else "config.toml"
+    config = load_config(config_path)
     
     # Resolve daemon configuration
-    daemon_enabled = config.get("daemon", False)
-    if args.daemon is not None:
-        daemon_enabled = args.daemon
+    daemon_val = args_dict.get("daemon")
+    daemon_enabled = bool(config.get("daemon", False))
+    if daemon_val is not None:
+        daemon_enabled = bool(daemon_val)
         
     # Resolve interval configuration (default: 600s / 10 minutes)
-    interval_seconds = config.get("interval_seconds", 600)
-    if args.interval is not None:
-        interval_seconds = args.interval
+    interval_val = config.get("interval_seconds", 600)
+    interval_seconds = int(interval_val) if isinstance(interval_val, (int, float, str)) else 600
+    
+    cmd_interval = args_dict.get("interval")
+    if cmd_interval is not None:
+        interval_seconds = int(cmd_interval) if isinstance(cmd_interval, (int, float, str)) else interval_seconds
         
     # Resolve state file path
-    state_file_path = config.get("state_file")
+    state_file = config.get("state_file")
+    state_file_path = str(state_file) if isinstance(state_file, str) else None
     
     # Load state
     state = load_state(state_file_path) if state_file_path else {}
@@ -402,14 +435,14 @@ def main() -> None:
         logging.info(f"Starting daemon loop. Monitoring interval: {interval_seconds}s.")
         try:
             while True:
-                run_once(config, state, state_file_path)
+                _ = run_once(config, state, state_file_path)
                 logging.info(f"Sleeping for {interval_seconds}s...")
                 time.sleep(interval_seconds)
         except KeyboardInterrupt:
             logging.info("Daemon execution interrupted. Exiting.")
     else:
         # Single execution
-        run_once(config, state, state_file_path)
+        _ = run_once(config, state, state_file_path)
 
 if __name__ == "__main__":
     main()

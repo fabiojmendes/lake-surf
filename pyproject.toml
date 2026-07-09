@@ -4,9 +4,13 @@ version = "0.1.0"
 description = "Fetches NOAA buoy realtime data and outputs InfluxDB line protocol"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = [
-    "httpx>=0.27.0",
-]
+dependencies = ["httpx>=0.27.0"]
 
 [project.scripts]
 parse-buoy = "parse_buoy:main"
+
+[tool.basedpyright]
+reportAny = false
+reportUnknownVariableType = false
+reportUnknownArgumentType = false
+
